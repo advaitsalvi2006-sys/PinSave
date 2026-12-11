@@ -3,12 +3,23 @@
 
     document.documentElement.classList.add("js");
 
+    var revealItems = document.querySelectorAll(".reveal");
+
+    function revealAll() {
+        Array.prototype.forEach.call(revealItems, function (item) {
+            item.classList.add("is-visible");
+        });
+    }
+
+    window.addEventListener("error", revealAll);
+    window.addEventListener("unhandledrejection", revealAll);
+
     var STATUS_LABELS = {
-        ready: "Ready",
-        validating: "Validating",
-        downloading: "Downloading",
-        completed: "Completed",
-        failed: "Failed"
+        ready: "Ready to check",
+        validating: "Checking your video",
+        downloading: "Saving your file",
+        completed: "Download complete",
+        failed: "Needs attention"
     };
 
     var pinForm = document.getElementById("pin-form");
@@ -21,6 +32,7 @@
     var pinStatusBadge = document.getElementById("pin-status-badge");
     var openPinButton = document.getElementById("open-pin-button");
     var copyPinButton = document.getElementById("copy-pin-button");
+    var copyFeedback = document.getElementById("copy-feedback");
 
     var mediaForm = document.getElementById("media-form");
     var mediaUrlInput = document.getElementById("media-url");
@@ -53,7 +65,7 @@
             "aria-busy",
             state === "validating" || state === "downloading" ? "true" : "false"
         );
-        statusLabel.textContent = STATUS_LABELS[state] || "Ready";
+        statusLabel.textContent = STATUS_LABELS[state] || STATUS_LABELS.ready;
         statusDetail.textContent = detail || "";
     }
 
@@ -152,7 +164,9 @@
         var sharedMessages = {
             invalid_request: "We could not read that request. Please refresh and try again.",
             invalid_json: "We could not read that request. Please refresh and try again.",
-            server_error: "Something went wrong on our side. Please try again in a moment."
+            server_error: "Something went wrong on our side. Please try again in a moment.",
+            request_timeout: "This request took too long. Please try again.",
+            network_error: "We couldn't reach PinSave. Check your connection and try again."
         };
         var messages = context === "media" ? mediaMessages : pinMessages;
         if (sharedMessages[code]) {
@@ -160,9 +174,6 @@
         }
         if (messages[code]) {
             return messages[code];
-        }
-        if (error && error.message && error.message.indexOf("We couldn't reach PinSave") !== -1) {
-            return error.message;
         }
         return context === "media"
             ? "We could not prepare that media file. Please check the link and try again."
@@ -212,9 +223,9 @@
                 throw error;
             }
             if (error && error.name === "AbortError") {
-                throw new Error("This request took too long. Please try again.");
+                throw createApiError("This request took too long.", "request_timeout");
             }
-            throw new Error("We couldn't reach PinSave. Check your connection and try again.");
+            throw createApiError("We couldn't reach PinSave.", "network_error");
         } finally {
             if (timeoutId !== null) {
                 window.clearTimeout(timeoutId);
@@ -227,7 +238,9 @@
         if (!value) {
             return { valid: false, message: "Paste a Pinterest video link to continue." };
         }
-        if (!/^https?:\/\//i.test(value) && !/^\/\//.test(value)) {
+        if (value.startsWith("//")) {
+            value = "https:" + value;
+        } else if (!/^https?:\/\//i.test(value)) {
             return { valid: false, message: "Include https:// before the Pinterest link." };
         }
 
@@ -244,7 +257,10 @@
         if (parsed.username || parsed.password) {
             return { valid: false, message: "That link is malformed. Check it and try again." };
         }
-        return { valid: true };
+        if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
+            return { valid: false, message: "That Pinterest link uses an unsupported port." };
+        }
+        return { valid: true, value: value };
     }
 
     function scrollToResult() {
@@ -284,8 +300,8 @@
         pinForm.addEventListener("submit", async function (event) {
             event.preventDefault();
 
-            var requestedUrl = pinUrlInput.value.trim();
-            var validation = validatePinterestInput(requestedUrl);
+            var originalValue = pinUrlInput.value.trim();
+            var validation = validatePinterestInput(originalValue);
             pinUrlInput.setAttribute("aria-invalid", validation.valid ? "false" : "true");
 
             if (!validation.valid) {
@@ -293,20 +309,21 @@
                 if (pinResult) {
                     pinResult.hidden = true;
                 }
+                pinUrlInput.focus();
                 return;
             }
 
             setLoading(getVideoButton, true);
-            showMessage(pinFormMessage, "Validating your Pinterest link…", "");
+            showMessage(pinFormMessage, "Checking your Pinterest link…", "");
 
             try {
                 var payload = await requestJson(
                     pinForm.dataset.validateEndpoint,
-                    { url: requestedUrl },
+                    { url: validation.value },
                     30000
                 );
-                if (pinUrlInput.value.trim() !== requestedUrl) {
-                    showMessage(pinFormMessage, "The link changed. Validate the new link when you are ready.", "");
+                if (pinUrlInput.value.trim() !== originalValue) {
+                    showMessage(pinFormMessage, "The link changed. Check the new link when you are ready.", "");
                     return;
                 }
                 pinResultUrl.textContent = payload.url;
@@ -317,7 +334,7 @@
                 showMessage(pinFormMessage, "Your Pinterest link is ready.", "success");
                 scrollToResult();
             } catch (error) {
-                if (pinUrlInput.value.trim() !== requestedUrl) {
+                if (pinUrlInput.value.trim() !== originalValue) {
                     return;
                 }
                 if (pinResult) {
@@ -337,6 +354,7 @@
                 pinResult.hidden = true;
             }
             showMessage(pinFormMessage, "", "");
+            showMessage(copyFeedback, "", "");
         });
     }
 
@@ -344,14 +362,14 @@
         copyPinButton.addEventListener("click", async function () {
             var value = pinResultUrl ? pinResultUrl.textContent : "";
             if (!value) {
-                showMessage(pinFormMessage, "Check a Pinterest link first, then copy it.", "error");
+                showMessage(copyFeedback, "Check a Pinterest link first, then copy it.", "error");
                 return;
             }
             try {
                 await copyText(value);
-                showMessage(pinFormMessage, "Link copied to your clipboard.", "success");
+                showMessage(copyFeedback, "Link copied to your clipboard.", "success");
             } catch (error) {
-                showMessage(pinFormMessage, "Copy failed. Select the link and copy it manually.", "error");
+                showMessage(copyFeedback, "Copy failed. Select the link and copy it manually.", "error");
             }
         });
     }
@@ -379,6 +397,9 @@
         }
         if (!parsed.hostname) {
             return { valid: false, message: "That media link is missing a host name." };
+        }
+        if (parsed.port && parsed.port !== "443") {
+            return { valid: false, message: "That media link uses an unsupported port." };
         }
         return { valid: true, url: parsed.href };
     }
@@ -437,8 +458,8 @@
         mediaForm.addEventListener("submit", async function (event) {
             event.preventDefault();
 
-            var requestedUrl = mediaUrlInput.value.trim();
-            var validation = validateMediaInput(requestedUrl);
+            var originalValue = mediaUrlInput.value.trim();
+            var validation = validateMediaInput(originalValue);
             mediaUrlInput.setAttribute("aria-invalid", validation.valid ? "false" : "true");
 
             if (!validation.valid) {
@@ -446,13 +467,14 @@
                 clearMediaPreview();
                 setProgress(null);
                 setStatus("failed", validation.message);
+                mediaUrlInput.focus();
                 return;
             }
 
             setLoading(mediaCheckButton, true);
             setProgress(null);
-            setStatus("validating", "Validating the media source and reading its details…");
-            showMessage(mediaFormMessage, "Validating the authorized media source…", "");
+            setStatus("validating", "Checking the media source and reading its details…");
+            showMessage(mediaFormMessage, "Checking your authorized video…", "");
 
             try {
                 var payload = await requestJson(
@@ -460,16 +482,19 @@
                     { url: validation.url },
                     60000
                 );
-                if (mediaUrlInput.value.trim() !== requestedUrl) {
-                    showMessage(mediaFormMessage, "The media link changed. Validate the new link when you are ready.", "");
+                if (mediaUrlInput.value.trim() !== originalValue) {
+                    showMessage(mediaFormMessage, "The media link changed. Check the new link when you are ready.", "");
                     return;
+                }
+                if (!payload.media || !payload.media.url) {
+                    throw createApiError("No media details were returned.", "server_error");
                 }
                 currentMedia = payload.media;
                 renderMediaPreview(currentMedia);
-                showMessage(mediaFormMessage, "Your authorized media source is ready.", "success");
-                setStatus("ready", "Media confirmed. Preview it or start the download when you are ready.");
+                showMessage(mediaFormMessage, "Your authorized video is ready to preview or save.", "success");
+                setStatus("ready", "Video confirmed. Preview it or start the download when you are ready.");
             } catch (error) {
-                if (mediaUrlInput.value.trim() !== requestedUrl) {
+                if (mediaUrlInput.value.trim() !== originalValue) {
                     return;
                 }
                 clearMediaPreview();
@@ -577,7 +602,7 @@
                     setProgress(null);
                 }
                 setStatus("completed", "Download completed: " + payload.filename);
-                showMessage(mediaFormMessage, "Download completed successfully.", "success");
+                showMessage(mediaFormMessage, "Your video is ready and the download has started.", "success");
             } catch (error) {
                 var message = friendlyError(error, "media");
                 setStatus("failed", message);
@@ -700,7 +725,6 @@
         updateActiveNavLink();
     }
 
-    var revealItems = document.querySelectorAll(".reveal");
     if ("IntersectionObserver" in window) {
         var observer = new IntersectionObserver(function (entries) {
             entries.forEach(function (entry) {
@@ -711,20 +735,12 @@
             });
         }, { threshold: 0.1, rootMargin: "0px 0px -32px 0px" });
 
-        revealItems.forEach(function (item) {
+        Array.prototype.forEach.call(revealItems, function (item) {
             observer.observe(item);
         });
     } else {
-        revealItems.forEach(function (item) {
-            item.classList.add("is-visible");
-        });
+        revealAll();
     }
-
-    window.addEventListener("error", function () {
-        revealItems.forEach(function (item) {
-            item.classList.add("is-visible");
-        });
-    });
 
     var yearElement = document.getElementById("current-year");
     if (yearElement) {
