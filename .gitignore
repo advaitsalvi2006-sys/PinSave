@@ -1,5 +1,15 @@
 venv/
 .venv/
+env/
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
 .env
+.env.*
+instance/
+.vercel/
+*.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
